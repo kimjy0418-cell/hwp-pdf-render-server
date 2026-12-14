@@ -209,7 +209,6 @@
     <div id="pdf-pages"></div>
   </main>
 
-  <!-- PDF.js (모바일 브라우저 인라인 고화질 렌더링) -->
   <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
   <script>
     pdfjsLib.GlobalWorkerOptions.workerSrc =
@@ -233,6 +232,9 @@
     if ('serviceWorker' in navigator) {
       navigator.serviceWorker.register('/sw.js').catch(() => {});
     }
+
+    // 페이지 접속 즉시 절전 상태의 Render 서버를 미리 깨움
+    fetch('/health').catch(() => {});
 
     function showLoading(msg) {
       statusBox.className = 'loading';
@@ -307,7 +309,7 @@
       }
 
       showLoading(
-        '한글 문서를 PDF로 변환하고 있습니다...<br /><small>(서버가 절전 상태였다면 첫 변환에 약 30~50초 소요됩니다)</small>'
+        '한글 문서를 PDF로 변환하고 있습니다...<br /><small>(변환이 끝날 때까지 화면을 끄거나 다른 앱으로 이동하지 마세요)</small>'
       );
 
       try {
@@ -339,7 +341,13 @@
       } catch (err) {
         console.error(err);
         emptyState.style.display = 'block';
-        showError(err.message || '변환 중 오류가 발생했습니다.');
+        if (err && err.message === 'Failed to fetch') {
+          showError(
+            '서버 연결이 끊겼습니다. (무료 서버 재시작 중이거나 대용량 문서로 메모리가 초과되었을 수 있습니다. 잠시 후 다시 시도해 주세요.)'
+          );
+        } else {
+          showError(err.message || '변환 중 오류가 발생했습니다.');
+        }
       }
     }
 
@@ -370,7 +378,6 @@
       await renderAllPages();
     });
 
-    // 모바일 앱 공유하기(Share Target)로 전달된 파일 자동 변환
     window.addEventListener('DOMContentLoaded', async () => {
       const params = new URLSearchParams(window.location.search);
       if (params.get('shared') === '1' && 'caches' in window) {
