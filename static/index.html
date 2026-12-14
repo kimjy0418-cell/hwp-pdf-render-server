@@ -1,0 +1,396 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=4.0, user-scalable=yes" />
+  <meta name="theme-color" content="#1e293b" />
+  <link rel="manifest" href="/manifest.json" />
+  <link rel="icon" href="/icon.svg" type="image/svg+xml" />
+  <title>한글 PDF 뷰어</title>
+  <style>
+    :root {
+      --bg: #cbd5e1;
+      --bar-bg: #1e293b;
+      --accent: #2563eb;
+    }
+
+    * { box-sizing: border-box; }
+
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Malgun Gothic", "Apple SD Gothic Neo", sans-serif;
+      background: var(--bg);
+      color: #0f172a;
+      display: flex;
+      flex-direction: column;
+      height: 100dvh;
+      overflow: hidden;
+    }
+
+    header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      padding: 8px 10px;
+      background: var(--bar-bg);
+      color: #f8fafc;
+      flex-shrink: 0;
+      box-shadow: 0 2px 6px rgba(0, 0, 0, 0.2);
+      z-index: 20;
+    }
+
+    .left-group {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      min-width: 0;
+      flex: 1;
+    }
+
+    .btn {
+      background: #334155;
+      color: #fff;
+      border: none;
+      border-radius: 6px;
+      padding: 7px 10px;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+      white-space: nowrap;
+      touch-action: manipulation;
+    }
+
+    .btn:active { opacity: 0.8; }
+    .btn:disabled { opacity: 0.45; cursor: not-allowed; }
+    .btn-primary { background: var(--accent); }
+    .btn-save { background: #059669; }
+
+    #file-name {
+      font-size: 12px;
+      color: #cbd5e1;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .controls {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      flex-shrink: 0;
+    }
+
+    #page-info {
+      font-size: 11px;
+      color: #e2e8f0;
+      padding: 0 4px;
+      white-space: nowrap;
+    }
+
+    main {
+      flex: 1;
+      overflow: auto;
+      -webkit-overflow-scrolling: touch;
+      padding: 14px 10px 60px;
+    }
+
+    #empty-state {
+      max-width: 440px;
+      margin: 44px auto;
+      padding: 36px 20px;
+      background: #fff;
+      border: 2px dashed #94a3b8;
+      border-radius: 14px;
+      text-align: center;
+      cursor: pointer;
+      box-shadow: 0 4px 12px rgba(0, 0, 0, 0.06);
+    }
+
+    #empty-state h2 {
+      margin: 0 0 8px;
+      font-size: 18px;
+    }
+
+    #empty-state p {
+      margin: 0;
+      font-size: 13px;
+      color: #475569;
+      line-height: 1.6;
+    }
+
+    #status-box {
+      display: none;
+      max-width: 480px;
+      margin: 20px auto;
+      padding: 16px;
+      border-radius: 10px;
+      font-size: 13.5px;
+      line-height: 1.6;
+      text-align: center;
+    }
+
+    #status-box.loading {
+      display: block;
+      background: #eff6ff;
+      color: #1e40af;
+      border: 1px solid #bfdbfe;
+    }
+
+    #status-box.error {
+      display: block;
+      background: #fef2f2;
+      color: #991b1b;
+      border: 1px solid #fecaca;
+    }
+
+    .spinner {
+      width: 28px;
+      height: 28px;
+      border: 3px solid #bfdbfe;
+      border-top-color: #2563eb;
+      border-radius: 50%;
+      animation: spin 0.85s linear infinite;
+      margin: 0 auto 10px;
+    }
+
+    @keyframes spin {
+      to { transform: rotate(360deg); }
+    }
+
+    #pdf-pages {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 12px;
+    }
+
+    .pdf-page-card {
+      background: #fff;
+      box-shadow: 0 3px 12px rgba(0, 0, 0, 0.16);
+      position: relative;
+      line-height: 0;
+    }
+
+    .pdf-page-card canvas {
+      display: block;
+    }
+
+    input[type="file"] { display: none; }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="left-group">
+      <button class="btn btn-primary" id="open-btn">파일 열기</button>
+      <span id="file-name">선택된 파일 없음</span>
+    </div>
+    <div class="controls">
+      <span id="page-info"></span>
+      <button class="btn" id="zoom-out" title="축소">−</button>
+      <button class="btn" id="zoom-in" title="확대">+</button>
+      <button class="btn btn-save" id="save-btn" disabled>PDF 저장</button>
+    </div>
+    <input type="file" id="file-input" accept=".hwp,.hwpx" />
+  </header>
+
+  <main id="viewport">
+    <div id="status-box"></div>
+
+    <div id="empty-state">
+      <h2>한글(.hwp / .hwpx) → PDF 뷰어</h2>
+      <p>
+        여기를 눌러 한글 파일을 선택하세요.<br />
+        서버에서 원본 양식 그대로 PDF로 변환해 보여줍니다.<br />
+        <small style="color:#64748b;">(변환 직후 서버의 임시 파일은 즉시 자동 삭제됩니다)</small>
+      </p>
+    </div>
+
+    <div id="pdf-pages"></div>
+  </main>
+
+  <!-- PDF.js (모바일 브라우저 인라인 고화질 렌더링) -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
+  <script>
+    pdfjsLib.GlobalWorkerOptions.workerSrc =
+      'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
+
+    const fileInput = document.getElementById('file-input');
+    const openBtn = document.getElementById('open-btn');
+    const saveBtn = document.getElementById('save-btn');
+    const emptyState = document.getElementById('empty-state');
+    const fileNameEl = document.getElementById('file-name');
+    const statusBox = document.getElementById('status-box');
+    const viewport = document.getElementById('viewport');
+    const pdfPagesEl = document.getElementById('pdf-pages');
+    const pageInfoEl = document.getElementById('page-info');
+
+    let currentPdfDoc = null;
+    let currentPdfBlobUrl = null;
+    let currentPdfName = 'document.pdf';
+    let userZoomMultiplier = 1.0;
+
+    if ('serviceWorker' in navigator) {
+      navigator.serviceWorker.register('/sw.js').catch(() => {});
+    }
+
+    function showLoading(msg) {
+      statusBox.className = 'loading';
+      statusBox.innerHTML = `<div class="spinner"></div><div>${msg}</div>`;
+    }
+
+    function showError(msg) {
+      statusBox.className = 'error';
+      statusBox.textContent = msg;
+    }
+
+    function clearStatus() {
+      statusBox.className = '';
+      statusBox.textContent = '';
+    }
+
+    async function renderAllPages() {
+      if (!currentPdfDoc) return;
+      pdfPagesEl.innerHTML = '';
+
+      const availableWidth = Math.max(280, viewport.clientWidth - 20);
+      const dpr = Math.min(window.devicePixelRatio || 1, 2.5);
+
+      for (let num = 1; num <= currentPdfDoc.numPages; num++) {
+        const page = await currentPdfDoc.getPage(num);
+        const baseViewport = page.getViewport({ scale: 1 });
+        const fitScale = (availableWidth / baseViewport.width) * userZoomMultiplier;
+        const renderViewport = page.getViewport({ scale: fitScale });
+
+        const card = document.createElement('div');
+        card.className = 'pdf-page-card';
+        card.style.width = `${Math.floor(renderViewport.width)}px`;
+        card.style.height = `${Math.floor(renderViewport.height)}px`;
+
+        const canvas = document.createElement('canvas');
+        const ctx = canvas.getContext('2d');
+        canvas.width = Math.floor(renderViewport.width * dpr);
+        canvas.height = Math.floor(renderViewport.height * dpr);
+        canvas.style.width = `${Math.floor(renderViewport.width)}px`;
+        canvas.style.height = `${Math.floor(renderViewport.height)}px`;
+
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        card.appendChild(canvas);
+        pdfPagesEl.appendChild(card);
+
+        await page.render({ canvasContext: ctx, viewport: renderViewport }).promise;
+      }
+
+      pageInfoEl.textContent = `총 ${currentPdfDoc.numPages}쪽`;
+    }
+
+    async function uploadAndConvert(file) {
+      if (!file) return;
+
+      const ext = file.name.split('.').pop().toLowerCase();
+      if (ext !== 'hwp' && ext !== 'hwpx') {
+        showError('지원하지 않는 형식입니다. (.hwp 또는 .hwpx 파일만 선택해 주세요)');
+        return;
+      }
+
+      fileNameEl.textContent = file.name;
+      currentPdfName = file.name.replace(/\.(hwp|hwpx)$/i, '') + '.pdf';
+      emptyState.style.display = 'none';
+      pdfPagesEl.innerHTML = '';
+      pageInfoEl.textContent = '';
+      saveBtn.disabled = true;
+      userZoomMultiplier = 1.0;
+
+      if (currentPdfBlobUrl) {
+        URL.revokeObjectURL(currentPdfBlobUrl);
+        currentPdfBlobUrl = null;
+      }
+
+      showLoading(
+        '한글 문서를 PDF로 변환하고 있습니다...<br /><small>(서버가 절전 상태였다면 첫 변환에 약 30~50초 소요됩니다)</small>'
+      );
+
+      try {
+        const formData = new FormData();
+        formData.append('file', file);
+
+        const res = await fetch('/api/convert', {
+          method: 'POST',
+          body: formData,
+        });
+
+        if (!res.ok) {
+          let errMsg = `서버 오류 (${res.status})`;
+          try {
+            const data = await res.json();
+            if (data.detail) errMsg = data.detail;
+          } catch (_) {}
+          throw new Error(errMsg);
+        }
+
+        const pdfBlob = await res.blob();
+        currentPdfBlobUrl = URL.createObjectURL(pdfBlob);
+        const arrayBuffer = await pdfBlob.arrayBuffer();
+
+        currentPdfDoc = await pdfjsLib.getDocument({ data: arrayBuffer }).promise;
+        clearStatus();
+        saveBtn.disabled = false;
+        await renderAllPages();
+      } catch (err) {
+        console.error(err);
+        emptyState.style.display = 'block';
+        showError(err.message || '변환 중 오류가 발생했습니다.');
+      }
+    }
+
+    openBtn.addEventListener('click', () => fileInput.click());
+    emptyState.addEventListener('click', () => fileInput.click());
+    fileInput.addEventListener('change', (e) => {
+      if (e.target.files[0]) uploadAndConvert(e.target.files[0]);
+      fileInput.value = '';
+    });
+
+    saveBtn.addEventListener('click', () => {
+      if (!currentPdfBlobUrl) return;
+      const a = document.createElement('a');
+      a.href = currentPdfBlobUrl;
+      a.download = currentPdfName;
+      a.click();
+    });
+
+    document.getElementById('zoom-in').addEventListener('click', async () => {
+      if (!currentPdfDoc) return;
+      userZoomMultiplier = Math.min(2.5, userZoomMultiplier + 0.25);
+      await renderAllPages();
+    });
+
+    document.getElementById('zoom-out').addEventListener('click', async () => {
+      if (!currentPdfDoc) return;
+      userZoomMultiplier = Math.max(0.75, userZoomMultiplier - 0.25);
+      await renderAllPages();
+    });
+
+    // 모바일 앱 공유하기(Share Target)로 전달된 파일 자동 변환
+    window.addEventListener('DOMContentLoaded', async () => {
+      const params = new URLSearchParams(window.location.search);
+      if (params.get('shared') === '1' && 'caches' in window) {
+        try {
+          const cache = await caches.open('shared-hwp-cache');
+          const cachedRes = await cache.match('/shared-file');
+          if (cachedRes) {
+            const blob = await cachedRes.blob();
+            const rawName = cachedRes.headers.get('X-File-Name');
+            const decodedName = rawName ? decodeURIComponent(rawName) : 'shared.hwp';
+            await cache.delete('/shared-file');
+            history.replaceState({}, '', '/');
+            const sharedFile = new File([blob], decodedName, { type: blob.type });
+            await uploadAndConvert(sharedFile);
+          }
+        } catch (e) {
+          console.error('공유 파일 로드 실패:', e);
+        }
+      }
+    });
+  </script>
+</body>
+</html>

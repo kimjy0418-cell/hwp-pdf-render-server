@@ -1,0 +1,6 @@
+services:
+  - type: web
+    name: hwp-pdf-viewer
+    runtime: docker
+    plan: free
+    healthCheckPath: /health
