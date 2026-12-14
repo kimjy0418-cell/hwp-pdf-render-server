@@ -3,6 +3,7 @@ FROM debian:bookworm-slim
 ENV DEBIAN_FRONTEND=noninteractive \
     PYTHONUNBUFFERED=1 \
     SAL_DISABLESKIA=1 \
+    _JAVA_OPTIONS="-Xms32m -Xmx160m" \
     HOME=/tmp
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
