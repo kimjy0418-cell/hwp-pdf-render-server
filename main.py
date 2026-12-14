@@ -1,12 +1,14 @@
 import asyncio
 import os
 import pathlib
+import shutil
 import subprocess
 import tempfile
 import urllib.parse
 from fastapi import FastAPI, File, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import HTMLResponse, JSONResponse, Response
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
+from starlette.background import BackgroundTask
 
 app = FastAPI(title="HWP to PDF Viewer Server")
 
@@ -17,7 +19,6 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-# Render 무료 플랜(512MB RAM)에서 동시 변환 충돌 방지
 convert_lock = asyncio.Semaphore(1)
 MAX_FILE_SIZE = 30 * 1024 * 1024  # 30MB
 BASE_DIR = pathlib.Path(__file__).parent
@@ -26,6 +27,7 @@ BASE_DIR = pathlib.Path(__file__).parent
 def run_libreoffice_convert(input_path: str, output_dir: str, profile_dir: str) -> str:
     env = os.environ.copy()
     env["SAL_DISABLESKIA"] = "1"
+    env["_JAVA_OPTIONS"] = "-Xms32m -Xmx160m"
     env["HOME"] = output_dir
 
     cmd = [
@@ -47,7 +49,7 @@ def run_libreoffice_convert(input_path: str, output_dir: str, profile_dir: str) 
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
-        timeout=90,
+        timeout=95,
         env=env,
     )
 
@@ -169,44 +171,52 @@ async def convert_hwp_to_pdf(file: UploadFile = File(...)):
     if ext not in {".hwp", ".hwpx"}:
         raise HTTPException(status_code=400, detail=".hwp 또는 .hwpx 파일만 지원합니다.")
 
-    raw_bytes = await file.read()
-    if not raw_bytes:
-        raise HTTPException(status_code=400, detail="빈 파일입니다.")
-    if len(raw_bytes) > MAX_FILE_SIZE:
-        raise HTTPException(status_code=413, detail="파일 크기는 30MB 이하만 가능합니다.")
+    tmpdir = tempfile.mkdtemp(prefix="hwpconv_")
+    input_path = os.path.join(tmpdir, f"input{ext}")
+    profile_dir = os.path.join(tmpdir, "profile")
+    os.makedirs(profile_dir, exist_ok=True)
 
-    async with convert_lock:
-        # 변환 직후 원본과 PDF 임시 파일이 자동 영구 삭제됨
-        with tempfile.TemporaryDirectory(prefix="hwpconv_") as tmpdir:
-            input_path = os.path.join(tmpdir, f"input{ext}")
-            profile_dir = os.path.join(tmpdir, "profile")
-            os.makedirs(profile_dir, exist_ok=True)
+    try:
+        total_size = 0
+        with open(input_path, "wb") as f:
+            while True:
+                chunk = await file.read(65536)
+                if not chunk:
+                    break
+                total_size += len(chunk)
+                if total_size > MAX_FILE_SIZE:
+                    raise HTTPException(status_code=413, detail="파일 크기는 30MB 이하만 가능합니다.")
+                f.write(chunk)
 
-            with open(input_path, "wb") as f:
-                f.write(raw_bytes)
+        if total_size == 0:
+            raise HTTPException(status_code=400, detail="빈 파일입니다.")
 
-            try:
-                pdf_path = await asyncio.to_thread(
-                    run_libreoffice_convert, input_path, tmpdir, profile_dir
-                )
-                with open(pdf_path, "rb") as pf:
-                    pdf_bytes = pf.read()
-            except subprocess.TimeoutExpired:
-                raise HTTPException(status_code=504, detail="변환 시간이 초과되었습니다.")
-            except Exception as exc:
-                raise HTTPException(
-                    status_code=500,
-                    detail=f"문서 변환 실패 (암호화·배포용 문서이거나 손상된 파일일 수 있습니다): {exc}",
-                )
+        async with convert_lock:
+            pdf_path = await asyncio.to_thread(
+                run_libreoffice_convert, input_path, tmpdir, profile_dir
+            )
 
-    out_name = f"{pathlib.Path(filename).stem}.pdf"
-    encoded_name = urllib.parse.quote(out_name)
+        out_name = f"{pathlib.Path(filename).stem}.pdf"
+        encoded_name = urllib.parse.quote(out_name)
 
-    return Response(
-        content=pdf_bytes,
-        media_type="application/pdf",
-        headers={
-            "Content-Disposition": f"inline; filename*=UTF-8''{encoded_name}",
-            "Cache-Control": "no-store",
-        },
-    )
+        return FileResponse(
+            path=pdf_path,
+            media_type="application/pdf",
+            background=BackgroundTask(shutil.rmtree, tmpdir, True),
+            headers={
+                "Content-Disposition": f"inline; filename*=UTF-8''{encoded_name}",
+                "Cache-Control": "no-store",
+            },
+        )
+    except HTTPException:
+        shutil.rmtree(tmpdir, ignore_errors=True)
+        raise
+    except subprocess.TimeoutExpired:
+        shutil.rmtree(tmpdir, ignore_errors=True)
+        raise HTTPException(status_code=504, detail="문서 용량이 커서 변환 시간이 초과되었습니다.")
+    except Exception as exc:
+        shutil.rmtree(tmpdir, ignore_errors=True)
+        raise HTTPException(
+            status_code=500,
+            detail=f"문서 변환 실패 (암호화·배포용 문서이거나 손상된 파일일 수 있습니다): {exc}",
+        )
